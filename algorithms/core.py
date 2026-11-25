@@ -34,10 +34,16 @@ class Module:
         return self.train(False)
 
     def count_parameters(self):
-        return sum(parameter.data.size for parameter in self.parameters())
+        count = 0
+        for parameter in self.parameters():
+            count += parameter.data.size
+        return count
 
     def state_dict(self):
-        return [parameter.data.copy() for parameter in self.parameters()]
+        state = []
+        for parameter in self.parameters():
+            state.append(parameter.data.copy())
+        return state
 
     def load_state_dict(self, state):
         for parameter, value in zip(self.parameters(), state):

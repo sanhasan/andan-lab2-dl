@@ -34,14 +34,8 @@ class DatasetBundle:
         self.missing_by_column = missing_by_column
         self.class_counts = class_counts
         self.preprocessor = preprocessor
-
-    @property
-    def input_features(self):
-        return self.X_train.shape[1]
-
-    @property
-    def classes(self):
-        return len(self.class_names)
+        self.input_features = X_train.shape[1]
+        self.classes = len(class_names)
 
 
 def _load_csv(cache_path, uci_dataset_id):
@@ -73,14 +67,17 @@ def _prepare_columns(table, target_column, numeric_features, categorical_feature
 def _encode_target(target, label_names):
     encoder = LabelEncoder()
     labels = encoder.fit_transform(target)
-    class_names = [str(value) for value in encoder.classes_]
-    if label_names is not None:
-        class_names = [label_names.get(name, name) for name in class_names]
+    class_names = []
+    for value in encoder.classes_:
+        name = str(value)
+        if label_names is not None:
+            name = label_names.get(name, name)
+        class_names.append(name)
     return labels, class_names
 
 
 def load_and_prepare_dataset(
-    *, cache_path, target_column, numeric_features, categorical_features,
+    cache_path, target_column, numeric_features, categorical_features,
     test_size, random_state, uci_dataset_id=None, label_names=None,
 ):
     table = _load_csv(cache_path, uci_dataset_id)
