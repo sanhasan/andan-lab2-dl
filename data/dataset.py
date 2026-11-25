@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -11,18 +10,30 @@ from sklearn.preprocessing import LabelEncoder, OneHotEncoder, StandardScaler
 from ucimlrepo import fetch_ucirepo
 
 
-@dataclass
 class DatasetBundle:
-    X_train: np.ndarray
-    X_test: np.ndarray
-    y_train: np.ndarray
-    y_test: np.ndarray
-    feature_names: list
-    class_names: list
-    raw_shape: tuple
-    missing_by_column: dict
-    class_counts: dict
-    preprocessor: ColumnTransformer
+    def __init__(
+        self,
+        X_train,
+        X_test,
+        y_train,
+        y_test,
+        feature_names,
+        class_names,
+        raw_shape,
+        missing_by_column,
+        class_counts,
+        preprocessor,
+    ):
+        self.X_train = X_train
+        self.X_test = X_test
+        self.y_train = y_train
+        self.y_test = y_test
+        self.feature_names = feature_names
+        self.class_names = class_names
+        self.raw_shape = raw_shape
+        self.missing_by_column = missing_by_column
+        self.class_counts = class_counts
+        self.preprocessor = preprocessor
 
     @property
     def input_features(self):
@@ -55,7 +66,7 @@ def _prepare_columns(table, target_column, numeric_features, categorical_feature
         values = features[column].replace(missing_tokens, np.nan).astype(object)
         features[column] = values.where(values.notna(), np.nan)
     for column in numeric_features:
-        features[column] = pd.to_numeric(features[column], errors="coerce")
+        features[column] = pd.to_numeric(features[column].replace(missing_tokens, np.nan))
     return features.loc[known_target], target.loc[known_target]
 
 
