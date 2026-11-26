@@ -8,10 +8,14 @@ from sklearn.model_selection import train_test_split
 
 from algorithms.activations import make_activation
 from algorithms.layers import RBF, Residual
+from algorithms.losses import SoftArgMaxCrossEntropy
 from algorithms.model import ModelConfig, build_model
 from algorithms.training import calculate_metrics, capture_model_state, evaluate, predict_logits, train_model
 from data.dataset import load_and_prepare_dataset
 from experiments.configurations import experiment_configs, tuning_candidates
+from experiments.purchase_tuning import (
+    FALLBACK_PRECISION, MIN_PRECISION, MIN_RECALL, purchase_decision_logits, tune_purchase,
+)
 from plots.experiment_plots import (
     plot_class_distribution,
     plot_complexity,
@@ -149,7 +153,7 @@ def fit_configurations(dataset, args, tuning_data):
     return rows, tuning_rows, histories, trained
 
 
-def save_model(model, config, path):
+def save_model(model, config, path, purchase_threshold=None):
     state = capture_model_state(model)
     arrays = {}
     for i, value in enumerate(state["parameters"]):
@@ -158,7 +162,52 @@ def save_model(model, config, path):
         arrays[f"batchnorm_mean_{i}"] = mean
         arrays[f"batchnorm_var_{i}"] = variance
     arrays["config_json"] = np.array(json.dumps(config.to_dict()))
+    if purchase_threshold is not None:
+        arrays["purchase_threshold"] = np.array(purchase_threshold)
     np.savez_compressed(path, **arrays)
+
+
+def save_purchase_results(dataset, tuning_data, args, result_dir, image_dir):
+    if dataset.classes != 2 or dataset.class_names[1] != "purchase":
+        return
+
+    print("\nДополнительный подбор для класса покупки", flush=True)
+    best, trials = tune_purchase(tuning_data, args.epochs, args.random_state)
+    pd.DataFrame(trials).to_csv(result_dir / "purchase_tuning.csv", index=False)
+    if best is None:
+        print("По validation не найден подходящий вариант для класса покупки.", flush=True)
+        return
+    save_selected_purchase_model(dataset, best, result_dir, image_dir)
+
+
+def save_selected_purchase_model(dataset, best, result_dir, image_dir):
+    model, config, chosen, history = best
+    row = chosen.copy()
+    row["experiment"] = "purchase_tuned"
+    row["selection_rule"] = "val_macro_f1_with_minimum_purchase_precision_and_recall"
+    row["validation_precision_floor"] = MIN_PRECISION if chosen["meets_validation_targets"] else FALLBACK_PRECISION
+    row["validation_recall_floor"] = MIN_RECALL
+    row["train_loss"] = history["train_loss"][-1]
+    row["train_accuracy"] = history["train_accuracy"][-1]
+    row["train_macro_f1"] = history["train_macro_f1"][-1]
+
+    threshold = row["decision_threshold"]
+    logits = predict_logits(model, dataset.X_test)
+    row["test_loss"] = SoftArgMaxCrossEntropy().forward(logits, dataset.y_test)
+    decisions = purchase_decision_logits(logits, threshold)
+    for name, value in calculate_metrics(dataset.y_test, decisions).items():
+        row[f"test_{name}"] = value
+
+    summary_path = result_dir / "summary.csv"
+    summary = pd.read_csv(summary_path)
+    summary = summary[summary["experiment"] != "purchase_tuned"]
+    summary = pd.concat([summary, pd.DataFrame([row])], ignore_index=True)
+    summary.to_csv(summary_path, index=False)
+
+    save_model(model, config, result_dir / "best_model.npz", purchase_threshold=threshold)
+    _write_json(result_dir / "best_model.json", row)
+    plot_confusion(dataset.y_test, decisions, dataset.class_names, image_dir)
+    print("\nМодель для класса покупки\n", pd.Series(row).to_string(), flush=True)
 
 
 def run(args):
@@ -203,23 +252,12 @@ def run(args):
     print(json.dumps(dataset_info, ensure_ascii=False), flush=True)
     rows, tuning_rows, histories, trained = fit_configurations(dataset, args, tuning_data)
     best_row = rows[0]
-    selected = {}
-    for family in FAMILIES:
-        selected[family] = {}
 
     for row in rows:
         if (row["val_macro_f1"], -row["val_loss"]) > (best_row["val_macro_f1"], -best_row["val_loss"]):
             best_row = row
         family = row["family"]
         experiment = row["experiment"]
-        selected[family][experiment] = {
-            "width": row["width"],
-            "activation": row["activation"],
-            "learning_rate": row["learning_rate"],
-            "refit_epochs": row["refit_epochs"],
-            "val_accuracy": row["val_accuracy"],
-            "val_macro_f1": row["val_macro_f1"],
-        }
         model, _ = trained[family, experiment]
         loss, metrics = evaluate(model, dataset.X_test, dataset.y_test)
         row["test_loss"] = loss
@@ -231,9 +269,7 @@ def run(args):
     summary.to_csv(result_dir / "summary.csv", index=False)
     tuning_frame = pd.DataFrame(tuning_rows)
     tuning_frame.to_csv(result_dir / "tuning.csv", index=False)
-    _write_json(result_dir / "dataset_info.json", dataset_info)
     _write_json(result_dir / "histories.json", histories)
-    _write_json(result_dir / "selected_hyperparameters.json", selected)
 
     for family in FAMILIES:
         plot_tuning(tuning_frame[tuning_frame["family"] == family], family, image_dir)
@@ -243,7 +279,8 @@ def run(args):
     plot_confusion(dataset.y_test, predict_logits(best_model, dataset.X_test), dataset.class_names, image_dir)
     save_model(best_model, best_config, result_dir / "best_model.npz")
     _write_json(result_dir / "best_model.json", best_row)
-    print("\nВыбранная по validation конфигурация\n", pd.Series(best_row).to_string(), flush=True)
+    print("\nБазовая конфигурация по validation\n", pd.Series(best_row).to_string(), flush=True)
+    save_purchase_results(dataset, tuning_data, args, result_dir, image_dir)
 
 
 def parse_args():
